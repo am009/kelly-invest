@@ -75,6 +75,22 @@ select {
   gap: 16px;
 }
 
+.hero-actions,
+.scenario-meta {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.scenario-pill {
+  padding: 8px 12px;
+  border: 1px solid #dbeafe;
+  border-radius: 999px;
+  background: #f8fbff;
+  color: #1d4ed8;
+  font-size: 0.88rem;
+}
+
 .eyebrow,
 .panel-kicker {
   margin: 0 0 10px;
@@ -202,9 +218,13 @@ select:focus {
   transform: translateY(-1px);
 }
 
+.ghost-button:disabled,
+.secondary-button:disabled,
 .danger-button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+  box-shadow: none;
+  transform: none;
 }
 
 .outcome-table {
@@ -267,6 +287,13 @@ select:focus {
   margin: 0;
 }
 
+.message-label {
+  margin-bottom: 6px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
 .message.error {
   background: #fff2f0;
   color: #cf1322;
@@ -277,6 +304,12 @@ select:focus {
   background: #f6ffed;
   color: #389e0d;
   border-color: #b7eb8f;
+}
+
+.message.info {
+  background: #f0f5ff;
+  color: #1d39c4;
+  border-color: #adc6ff;
 }
 
 .metric-grid {
@@ -452,7 +485,9 @@ select:focus {
   }
 
   .chart-actions,
-  .chart-summary {
+  .chart-summary,
+  .hero-actions,
+  .scenario-meta {
     flex-direction: column;
   }
 }

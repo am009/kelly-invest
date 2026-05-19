@@ -11,14 +11,55 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { evaluateKellyModel, formatPercent, type OutcomeInput } from "./kelly";
 import { EXAMPLE_MODELS } from "./examples";
+import { evaluateKellyModel, formatPercent, type OutcomeInput } from "./kelly";
+import {
+  loadSavedScenarios,
+  writeSavedScenarios,
+  type SavedScenario,
+} from "./storage";
 
 const EMPTY_OUTCOME: OutcomeInput = {
   label: "",
   probability: 0,
   returnRate: 0,
 };
+
+const INITIAL_EXAMPLE = EXAMPLE_MODELS[0];
+
+type ActiveScenario =
+  | {
+      source: "example";
+      key: string;
+    }
+  | {
+      source: "saved";
+      key: string;
+    }
+  | {
+      source: "draft";
+      key: null;
+    };
+
+type ActionState = {
+  tone: "success" | "error" | "info";
+  text: string;
+};
+
+function cloneOutcomes(outcomes: OutcomeInput[]) {
+  return outcomes.map((item) => ({ ...item }));
+}
+
+function createFingerprint(name: string, outcomes: OutcomeInput[]) {
+  return JSON.stringify({
+    name: name.trim(),
+    outcomes: outcomes.map((item) => ({
+      label: item.label,
+      probability: item.probability,
+      returnRate: item.returnRate,
+    })),
+  });
+}
 
 function getDirection(returnRate: number) {
   return returnRate < 0 ? "loss" : "gain";
@@ -28,14 +69,37 @@ function getPercentMagnitude(value: number) {
   return Math.abs(value * 100);
 }
 
+function getToneLabel(tone: ActionState["tone"]) {
+  switch (tone) {
+    case "success":
+      return "已保存";
+    case "error":
+      return "操作失败";
+    default:
+      return "提示";
+  }
+}
+
 function App() {
-  const [selectedExample, setSelectedExample] = useState(EXAMPLE_MODELS[0].name);
-  const [scenarioName, setScenarioName] = useState(EXAMPLE_MODELS[0].name);
-  const [outcomes, setOutcomes] = useState<OutcomeInput[]>(EXAMPLE_MODELS[0].outcomes);
+  const [savedScenarios, setSavedScenarios] = useState<SavedScenario[]>(() =>
+    loadSavedScenarios(),
+  );
+  const [activeScenario, setActiveScenario] = useState<ActiveScenario>({
+    source: "example",
+    key: INITIAL_EXAMPLE.name,
+  });
+  const [scenarioName, setScenarioName] = useState(INITIAL_EXAMPLE.name);
+  const [outcomes, setOutcomes] = useState<OutcomeInput[]>(
+    cloneOutcomes(INITIAL_EXAMPLE.outcomes),
+  );
   const [zoomRange, setZoomRange] = useState({
     startIndex: 0,
     endIndex: 0,
   });
+  const [actionState, setActionState] = useState<ActionState | null>(null);
+  const [lastSavedFingerprint, setLastSavedFingerprint] = useState(() =>
+    createFingerprint(INITIAL_EXAMPLE.name, INITIAL_EXAMPLE.outcomes),
+  );
 
   const result = useMemo(() => evaluateKellyModel(outcomes), [outcomes]);
   const peakChartPoint = useMemo(() => {
@@ -49,6 +113,21 @@ function App() {
       return currentDistance < bestDistance ? point : bestPoint;
     });
   }, [result.chartPoints, result.optimalX]);
+  const currentFingerprint = useMemo(
+    () => createFingerprint(scenarioName, outcomes),
+    [outcomes, scenarioName],
+  );
+  const hasUnsavedChanges = currentFingerprint !== lastSavedFingerprint;
+  const activeSavedScenarioId =
+    activeScenario.source === "saved" ? activeScenario.key : null;
+  const canPersistCurrent =
+    scenarioName.trim().length > 0 && result.validationErrors.length === 0;
+  const currentSourceLabel =
+    activeScenario.source === "saved"
+      ? "我的预设"
+      : activeScenario.source === "example"
+        ? "官方示例"
+        : "未保存草稿";
 
   const renderPeakDot = (props: any) => {
     const pointX = typeof props?.payload?.x === "number" ? props.payload.x : null;
@@ -77,30 +156,28 @@ function App() {
     });
   }, [result.chartPoints]);
 
+  function setCurrentScenarioName(nextName: string) {
+    setScenarioName(nextName);
+    setActionState(null);
+  }
+
   function updateOutcome(index: number, patch: Partial<OutcomeInput>) {
     setOutcomes((current) =>
       current.map((item, itemIndex) =>
         itemIndex === index ? { ...item, ...patch } : item,
       ),
     );
+    setActionState(null);
   }
 
   function addOutcome() {
     setOutcomes((current) => [...current, { ...EMPTY_OUTCOME }]);
+    setActionState(null);
   }
 
   function removeOutcome(index: number) {
     setOutcomes((current) => current.filter((_, itemIndex) => itemIndex !== index));
-  }
-
-  function loadExample(exampleName: string) {
-    const nextExample = EXAMPLE_MODELS.find((item) => item.name === exampleName);
-    if (!nextExample) {
-      return;
-    }
-    setSelectedExample(nextExample.name);
-    setScenarioName(nextExample.name);
-    setOutcomes(nextExample.outcomes.map((item) => ({ ...item })));
+    setActionState(null);
   }
 
   function resetZoom() {
@@ -124,6 +201,223 @@ function App() {
     });
   }
 
+  function rememberLoadedScenario(
+    nextActiveScenario: ActiveScenario,
+    nextName: string,
+    nextOutcomes: OutcomeInput[],
+    nextActionState: ActionState | null = null,
+  ) {
+    setActiveScenario(nextActiveScenario);
+    setScenarioName(nextName);
+    setOutcomes(cloneOutcomes(nextOutcomes));
+    setLastSavedFingerprint(createFingerprint(nextName, nextOutcomes));
+    setActionState(nextActionState);
+  }
+
+  function persistSavedScenarios(nextSavedScenarios: SavedScenario[]) {
+    try {
+      writeSavedScenarios(nextSavedScenarios);
+      setSavedScenarios(loadSavedScenarios());
+      return true;
+    } catch {
+      setActionState({
+        tone: "error",
+        text: "浏览器本地存储写入失败。请检查无痕模式、存储权限或可用空间。",
+      });
+      return false;
+    }
+  }
+
+  function loadExample(exampleName: string) {
+    const nextExample = EXAMPLE_MODELS.find((item) => item.name === exampleName);
+    if (!nextExample) {
+      return;
+    }
+
+    rememberLoadedScenario(
+      { source: "example", key: nextExample.name },
+      nextExample.name,
+      nextExample.outcomes,
+      null,
+    );
+  }
+
+  function loadSavedScenario(savedScenarioId: string) {
+    const savedScenario = savedScenarios.find((item) => item.id === savedScenarioId);
+    if (!savedScenario) {
+      return;
+    }
+
+    rememberLoadedScenario(
+      { source: "saved", key: savedScenario.id },
+      savedScenario.name,
+      savedScenario.outcomes,
+      null,
+    );
+  }
+
+  function createBlankScenario() {
+    rememberLoadedScenario(
+      { source: "draft", key: null },
+      "",
+      [{ ...EMPTY_OUTCOME }],
+      {
+        tone: "info",
+        text: "已创建空白场景。输入完成后可保存到本地预设。",
+      },
+    );
+  }
+
+  function ensureScenarioCanPersist() {
+    if (scenarioName.trim().length === 0) {
+      setActionState({
+        tone: "error",
+        text: "保存前请先填写场景名称。",
+      });
+      return false;
+    }
+
+    if (result.validationErrors.length > 0) {
+      setActionState({
+        tone: "error",
+        text: "当前输入仍有错误，修正后才能保存到本地预设。",
+      });
+      return false;
+    }
+
+    return true;
+  }
+
+  function saveAsNewPreset() {
+    if (!ensureScenarioCanPersist()) {
+      return;
+    }
+
+    const normalizedName = scenarioName.trim();
+    const duplicateScenario = savedScenarios.find(
+      (item) => item.name === normalizedName,
+    );
+
+    if (duplicateScenario) {
+      setActionState({
+        tone: "error",
+        text: "已经存在同名预设。请改名后另存，或载入该预设后点击“更新当前预设”。",
+      });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const nextScenario: SavedScenario = {
+      id: crypto.randomUUID(),
+      name: normalizedName,
+      outcomes: cloneOutcomes(outcomes),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const nextSavedScenarios = [nextScenario, ...savedScenarios];
+
+    if (!persistSavedScenarios(nextSavedScenarios)) {
+      return;
+    }
+
+    rememberLoadedScenario(
+      { source: "saved", key: nextScenario.id },
+      nextScenario.name,
+      nextScenario.outcomes,
+      {
+        tone: "success",
+        text: `已保存到本地预设：“${nextScenario.name}”。`,
+      },
+    );
+  }
+
+  function updateCurrentPreset() {
+    if (!activeSavedScenarioId) {
+      return;
+    }
+
+    if (!ensureScenarioCanPersist()) {
+      return;
+    }
+
+    const normalizedName = scenarioName.trim();
+    const duplicateScenario = savedScenarios.find(
+      (item) => item.id !== activeSavedScenarioId && item.name === normalizedName,
+    );
+
+    if (duplicateScenario) {
+      setActionState({
+        tone: "error",
+        text: "已经存在同名预设。请改名后再更新当前预设。",
+      });
+      return;
+    }
+
+    const currentSavedScenario = savedScenarios.find(
+      (item) => item.id === activeSavedScenarioId,
+    );
+    if (!currentSavedScenario) {
+      setActionState({
+        tone: "error",
+        text: "当前预设不存在，可能已被清理。请重新保存为新预设。",
+      });
+      return;
+    }
+
+    const updatedScenario: SavedScenario = {
+      ...currentSavedScenario,
+      name: normalizedName,
+      outcomes: cloneOutcomes(outcomes),
+      updatedAt: new Date().toISOString(),
+    };
+    const nextSavedScenarios = savedScenarios.map((item) =>
+      item.id === updatedScenario.id ? updatedScenario : item,
+    );
+
+    if (!persistSavedScenarios(nextSavedScenarios)) {
+      return;
+    }
+
+    rememberLoadedScenario(
+      { source: "saved", key: updatedScenario.id },
+      updatedScenario.name,
+      updatedScenario.outcomes,
+      {
+        tone: "success",
+        text: `已更新本地预设：“${updatedScenario.name}”。`,
+      },
+    );
+  }
+
+  function deleteCurrentPreset() {
+    if (!activeSavedScenarioId) {
+      return;
+    }
+
+    const currentSavedScenario = savedScenarios.find(
+      (item) => item.id === activeSavedScenarioId,
+    );
+    const nextSavedScenarios = savedScenarios.filter(
+      (item) => item.id !== activeSavedScenarioId,
+    );
+
+    if (!persistSavedScenarios(nextSavedScenarios)) {
+      return;
+    }
+
+    rememberLoadedScenario(
+      { source: "draft", key: null },
+      "",
+      [{ ...EMPTY_OUTCOME }],
+      {
+        tone: "info",
+        text: currentSavedScenario
+          ? `已删除本地预设：“${currentSavedScenario.name}”。`
+          : "已删除当前预设。",
+      },
+    );
+  }
+
   return (
     <div className="page-shell">
       <header className="hero">
@@ -132,17 +426,22 @@ function App() {
           <h1>Kelly Invest</h1>
           <p className="hero-text">
             把你的主观概率判断，转换成可解释的仓位建议。这个原型只处理单产品离散概率分布，
-            用对数期望而不是普通期望来决定仓位。
+            用对数期望而不是普通期望来决定仓位，并且只在浏览器本地保存你的预设场景。
           </p>
         </div>
 
         <div className="hero-panel">
           <label className="field">
-            <span>预置案例</span>
+            <span>官方示例</span>
             <select
-              value={selectedExample}
-              onChange={(event) => loadExample(event.target.value)}
+              value={activeScenario.source === "example" ? activeScenario.key : ""}
+              onChange={(event) => {
+                if (event.target.value) {
+                  loadExample(event.target.value);
+                }
+              }}
             >
+              <option value="">选择官方示例</option>
               {EXAMPLE_MODELS.map((item) => (
                 <option key={item.name} value={item.name}>
                   {item.name}
@@ -150,14 +449,85 @@ function App() {
               ))}
             </select>
           </label>
+
+          <label className="field">
+            <span>我的预设</span>
+            <select
+              value={activeSavedScenarioId ?? ""}
+              onChange={(event) => {
+                if (event.target.value) {
+                  loadSavedScenario(event.target.value);
+                }
+              }}
+            >
+              <option value="">
+                {savedScenarios.length > 0 ? "选择本地预设" : "还没有已保存预设"}
+              </option>
+              {savedScenarios.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
           <label className="field">
             <span>场景名称</span>
             <input
               value={scenarioName}
-              onChange={(event) => setScenarioName(event.target.value)}
+              onChange={(event) => setCurrentScenarioName(event.target.value)}
               placeholder="例如：抛硬币优势赌局"
             />
           </label>
+
+          <div className="scenario-meta">
+            <div className="scenario-pill">来源：{currentSourceLabel}</div>
+            <div className="scenario-pill">
+              {hasUnsavedChanges ? "有未保存修改" : "当前内容已同步"}
+            </div>
+            <div className="scenario-pill">本地预设：{savedScenarios.length} 个</div>
+          </div>
+
+          <div className="hero-actions">
+            <button
+              className="ghost-button"
+              type="button"
+              onClick={saveAsNewPreset}
+              disabled={!canPersistCurrent}
+            >
+              保存为新预设
+            </button>
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={updateCurrentPreset}
+              disabled={!activeSavedScenarioId || !canPersistCurrent}
+            >
+              更新当前预设
+            </button>
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={createBlankScenario}
+            >
+              新建空白场景
+            </button>
+            <button
+              className="danger-button"
+              type="button"
+              onClick={deleteCurrentPreset}
+              disabled={!activeSavedScenarioId}
+            >
+              删除当前预设
+            </button>
+          </div>
+
+          {actionState ? (
+            <div className={`message ${actionState.tone}`}>
+              <p className="message-label">{getToneLabel(actionState.tone)}</p>
+              <p>{actionState.text}</p>
+            </div>
+          ) : null}
         </div>
       </header>
 
@@ -263,7 +633,7 @@ function App() {
           ) : (
             <div className="message success">
               <p>
-                概率和为 {formatPercent(result.probabilitySum)}。当前模型可计算。
+                概率和为 {formatPercent(result.probabilitySum)}。当前模型可计算，并可保存到本地预设。
               </p>
             </div>
           )}
